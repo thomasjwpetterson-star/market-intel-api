@@ -1,225 +1,177 @@
-"""AWS Glue entry point for the daily DoD contract-announcement pipeline."""
+"""Collect daily announcements for the next validated platform release.
+
+This job updates a versioned input, not a production release pointer. Main and
+Ask both consume that input through their normal validated ETL release. A feed
+poll must never redeploy either service or publish a separate runtime release.
+"""
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import json
 import sys
 import tempfile
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
 import boto3
+import pyarrow.parquet as pq
 from botocore.exceptions import ClientError
 
 from ingest_dod_contract_announcements import ingest
 
 
-SILVER_KEY = (
-    "silver/dod/ref_contract_announcements/dod_contract_announcements.parquet"
-)
+SILVER_KEY = "silver/dod/ref_contract_announcements/dod_contract_announcements.parquet"
 APP_CACHE_KEY = "app_cache/dod_contract_announcements.parquet"
-CURRENT_MANIFEST_KEY = "ask_mimir/runtime/current_manifest.json"
-CANDIDATE_MANIFEST_KEY = "ask_mimir/runtime/candidate_manifest.json"
-ANNOUNCEMENT_LOCAL_PATH = "data/dod_contract_announcements.parquet"
+MAX_CACHE_BYTES = 64 * 1024 * 1024
+MAX_CACHE_ROWS = 200_000
+HASH_CHUNK_BYTES = 1024 * 1024
+REQUIRED_COLUMNS = {
+    "announcement_id", "announcement_date", "service", "entry_index",
+    "entry_type", "recipient_text", "primary_contract_id", "contract_ids",
+    "announced_value_usd", "obligated_at_announcement_usd", "work_locations",
+    "completion_text", "competition_text", "contracting_activity", "description",
+    "search_text", "source_title", "source_url", "source_published_at",
+    "source_content_sha256",
+}
 
 
-def _load_json_object(s3: Any, bucket: str, key: str) -> Dict[str, Any]:
-    response = s3.get_object(Bucket=bucket, Key=key)
-    return json.loads(response["Body"].read())
+def _sha256(stream: Any) -> str:
+    digest = hashlib.sha256()
+    count = 0
+    while chunk := stream.read(HASH_CHUNK_BYTES):
+        count += len(chunk)
+        if count > MAX_CACHE_BYTES:
+            raise RuntimeError("Announcement input exceeds the bounded file-size gate")
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _missing(exc: ClientError) -> bool:
+    return str(exc.response.get("Error", {}).get("Code", "")) in {"404", "NoSuchKey", "NotFound"}
 
 
 def _download_existing(s3: Any, bucket: str, destination: Path) -> bool:
-    try:
-        s3.download_file(bucket, SILVER_KEY, str(destination))
-        return True
-    except ClientError as exc:
-        code = str((exc.response.get("Error") or {}).get("Code") or "")
-        if code in {"404", "NoSuchKey", "NotFound"}:
-            return False
-        raise
+    # Recover from a missing silver copy without discarding published history.
+    for key in (SILVER_KEY, APP_CACHE_KEY):
+        try:
+            s3.download_file(bucket, key, str(destination))
+            if destination.stat().st_size > MAX_CACHE_BYTES:
+                raise RuntimeError("Announcement history exceeds the bounded file-size gate")
+            return True
+        except ClientError as exc:
+            if not _missing(exc):
+                raise
+    return False
 
 
-def _announcement_manifest_entry(s3: Any, bucket: str) -> Dict[str, Any]:
-    remote = s3.head_object(
-        Bucket=bucket,
-        Key=APP_CACHE_KEY,
-        ChecksumMode="ENABLED",
-    )
-    entry: Dict[str, Any] = {
-        "local_path": ANNOUNCEMENT_LOCAL_PATH,
-        "s3_key": APP_CACHE_KEY,
-        "size": int(remote["ContentLength"]),
-    }
-    version_id = str(remote.get("VersionId") or "").strip()
-    if not version_id:
-        raise RuntimeError("Announcement cache object has no S3 version ID")
-    entry["s3_version_id"] = version_id
-    etag = str(remote.get("ETag") or "").strip('"')
-    if etag:
-        entry["s3_etag"] = etag
-    for field in ("ChecksumCRC32", "ChecksumCRC32C", "ChecksumSHA1", "ChecksumSHA256"):
-        value = remote.get(field)
-        if value:
-            entry[f"s3_{field.lower()}"] = value
-    checksum_type = remote.get("ChecksumType")
-    if checksum_type:
-        entry["s3_checksum_type"] = checksum_type
-    return entry
+def _announcement_ids(path: Path) -> set[str]:
+    parquet = pq.ParquetFile(path)
+    if not 0 < parquet.metadata.num_rows <= MAX_CACHE_ROWS:
+        raise RuntimeError("Announcement input has an invalid or excessive row count")
+    names = parquet.schema_arrow.names
+    if "announcement_id" not in names:
+        raise RuntimeError("Announcement history lacks its record ID column")
+    column = parquet.schema.names.index("announcement_id")
+    for group in range(parquet.metadata.num_row_groups):
+        if parquet.metadata.row_group(group).column(column).total_uncompressed_size > 32 * 1024 * 1024:
+            raise RuntimeError("Announcement ID column exceeds the bounded decode gate")
+    ids: set[str] = set()
+    for batch in parquet.iter_batches(batch_size=2048, columns=["announcement_id"]):
+        for value in batch.column(0).to_pylist():
+            if not isinstance(value, str) or not value.strip() or len(value) > 128 or value in ids:
+                raise RuntimeError("Announcement input has a missing or duplicate ID")
+            ids.add(value)
+    return ids
 
 
-def _validate_manifest(s3: Any, bucket: str, manifest: Dict[str, Any]) -> None:
-    if not manifest.get("release_id"):
-        raise RuntimeError("Runtime manifest has no release ID")
-    paths = set()
-    for entry in manifest.get("files") or []:
-        local_path = str(entry.get("local_path") or "")
-        if not local_path or local_path in paths:
-            raise RuntimeError(f"Invalid or duplicate runtime path: {local_path}")
-        paths.add(local_path)
-        request = {"Bucket": bucket, "Key": entry["s3_key"]}
-        if entry.get("s3_version_id"):
-            request["VersionId"] = entry["s3_version_id"]
-        remote = s3.head_object(**request)
-        if int(remote["ContentLength"]) != int(entry["size"]):
-            raise RuntimeError(f"Published object size mismatch: {local_path}")
-        expected_etag = str(entry.get("s3_etag") or "").strip('"')
-        actual_etag = str(remote.get("ETag") or "").strip('"')
-        if expected_etag and actual_etag != expected_etag:
-            raise RuntimeError(f"Published object ETag mismatch: {local_path}")
-    if ANNOUNCEMENT_LOCAL_PATH not in paths:
-        raise RuntimeError("Runtime manifest is missing the announcement dataset")
-
-
-def publish_runtime_manifest(s3: Any, bucket: str) -> Dict[str, Any]:
-    base = _load_json_object(s3, bucket, CURRENT_MANIFEST_KEY)
-    entry = _announcement_manifest_entry(s3, bucket)
-    files_by_path = {
-        item["local_path"]: copy.deepcopy(item) for item in base.get("files") or []
-    }
-    files_by_path[ANNOUNCEMENT_LOCAL_PATH] = entry
-    generated_at = datetime.now(timezone.utc).isoformat()
-    identity = hashlib.sha256(
-        f"{generated_at}|{entry['s3_version_id']}".encode()
-    ).hexdigest()[:12]
-    release_id = f"ask-mimir-beta-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{identity}"
-    manifest = {
-        "release_id": release_id,
-        "generated_at": generated_at,
-        "base_release_id": base.get("release_id"),
-        "updated_domains": ["announcements"],
-        "metric_release_id": base.get("metric_release_id"),
-        "derived_release": copy.deepcopy(base.get("derived_release") or {}),
-        "files": [files_by_path[path] for path in sorted(files_by_path)],
-    }
-    body = json.dumps(manifest, indent=2).encode()
-    immutable_key = f"ask_mimir/releases/{release_id}/runtime_manifest.json"
-    s3.put_object(Bucket=bucket, Key=immutable_key, Body=body, ContentType="application/json")
-    _validate_manifest(s3, bucket, manifest)
-    s3.put_object(
-        Bucket=bucket,
-        Key=CANDIDATE_MANIFEST_KEY,
-        Body=body,
-        ContentType="application/json",
-    )
-    s3.put_object(
-        Bucket=bucket,
-        Key=CURRENT_MANIFEST_KEY,
-        Body=body,
-        ContentType="application/json",
-    )
+def _validated_metadata(path: Path, ingestion: Dict[str, Any], history_ids: set[str]) -> Dict[str, str]:
+    if not path.is_file() or not ingestion.get("total_entries"):
+        raise RuntimeError("DoD announcement refresh produced no serving records")
+    if not 0 < path.stat().st_size <= MAX_CACHE_BYTES:
+        raise RuntimeError("Announcement input exceeds the bounded file-size gate")
+    if ingestion.get("failures"):
+        raise RuntimeError("Announcement fetch failures cannot enter a serving release")
+    parquet = pq.ParquetFile(path)
+    missing = REQUIRED_COLUMNS - set(parquet.schema_arrow.names)
+    if missing:
+        raise RuntimeError("Announcement input lacks serving columns: " + ", ".join(sorted(missing)))
+    ids = _announcement_ids(path)
+    if len(ids) != int(ingestion["total_entries"]):
+        raise RuntimeError("Announcement row count differs from ingestion evidence")
+    if not history_ids.issubset(ids):
+        raise RuntimeError("Announcement refresh would discard historical records")
+    with path.open("rb") as stream:
+        sha256 = _sha256(stream)
+    if ingestion.get("parquet_sha256") and ingestion["parquet_sha256"] != sha256:
+        raise RuntimeError("Announcement content hash differs from ingestion evidence")
+    schema = [(field.name, str(field.type)) for field in parquet.schema_arrow]
     return {
-        "release_id": release_id,
-        "base_release_id": base.get("release_id"),
-        "immutable_manifest_key": immutable_key,
-        "current_manifest_key": CURRENT_MANIFEST_KEY,
+        "sha256": sha256,
+        "row-count": str(len(ids)),
+        "schema-sha256": hashlib.sha256(json.dumps(schema, separators=(",", ":")).encode()).hexdigest(),
+        "generated-at": str(ingestion.get("generated_at") or datetime.now(timezone.utc).isoformat()),
+        "source-release": str(ingestion.get("release_id") or "daily-dod-announcements"),
     }
 
 
-def _secret_value(secrets: Any, secret_id: str) -> str:
-    response = secrets.get_secret_value(SecretId=secret_id)
-    value = str(response.get("SecretString") or "").strip()
-    if not value:
-        raise RuntimeError(f"Secret {secret_id} has no string value")
-    return value
+def stage_serving_cache(s3: Any, bucket: str, path: Path, ingestion: Dict[str, Any],
+                        history_ids: set[str]) -> Dict[str, Any]:
+    """Update only changed, validated input; failed uploads remain retryable."""
+    metadata = _validated_metadata(path, ingestion, history_ids)
+    previous_sha = None
+    try:
+        response = s3.get_object(Bucket=bucket, Key=APP_CACHE_KEY)
+    except ClientError as exc:
+        if not _missing(exc):
+            raise
+    else:
+        body = response["Body"]
+        try:
+            previous_sha = _sha256(body)
+        finally:
+            body.close()
+    changed = previous_sha != metadata["sha256"]
+    if changed:
+        s3.upload_file(str(path), bucket, APP_CACHE_KEY, ExtraArgs={"Metadata": metadata})
+    # A no-change poll still reports the existing S3 version for auditability.
+    remote = s3.head_object(Bucket=bucket, Key=APP_CACHE_KEY)
+    version = str(remote.get("VersionId") or "").strip()
+    if not version or version == "null":
+        raise RuntimeError("S3 versioning is required for the announcement input")
+    if int(remote.get("ContentLength", 0)) != path.stat().st_size:
+        raise RuntimeError("Staged announcement size differs from validated input")
+    return {
+        "status": "updated" if changed else "unchanged", "data_changed": changed,
+        "app_cache_key": APP_CACHE_KEY, "s3_version_id": version,
+        "sha256": metadata["sha256"], "row_count": int(metadata["row-count"]),
+        "activation": "next_validated_platform_release", "services_redeployed": False,
+    }
 
 
-def _trigger_render_deploy(url: str) -> int:
-    request = urllib.request.Request(url, method="POST")
-    with urllib.request.urlopen(request, timeout=30) as response:
-        if response.status not in {200, 202}:
-            raise RuntimeError(f"Render deploy hook returned HTTP {response.status}")
-        return response.status
-
-
-def run(
-    *,
-    bucket: str,
-    ask_mimir_hook_secret: str,
-    main_api_hook_secret: str,
-    since_days: int = 7,
-    max_articles: int = 20,
-) -> Dict[str, Any]:
-    session = boto3.Session(region_name="us-east-1")
-    s3 = session.client("s3")
-    secrets = session.client("secretsmanager")
+def run(*, bucket: str, since_days: int = 7, max_articles: int = 20,
+        ask_mimir_hook_secret: str = "", main_api_hook_secret: str = "") -> Dict[str, Any]:
+    # Legacy hook arguments remain accepted for existing Glue job definitions,
+    # but are deliberately unused. No Secrets Manager client is created.
+    s3 = boto3.Session(region_name="us-east-1").client("s3")
     with tempfile.TemporaryDirectory(prefix="mimir-dod-announcements-") as directory:
         output_dir = Path(directory)
-        parquet_path = output_dir / "dod_contract_announcements.parquet"
-        history_loaded = _download_existing(s3, bucket, parquet_path)
-        ingestion = ingest(
-            output_dir,
-            since_days=since_days,
-            max_articles=max_articles,
-            bucket=bucket,
-            fail_on_fetch_error=True,
-        )
-        if not parquet_path.exists() or not ingestion.get("total_entries"):
-            raise RuntimeError("DoD announcement refresh produced no serving records")
-        s3.upload_file(str(parquet_path), bucket, APP_CACHE_KEY)
-        publication = publish_runtime_manifest(s3, bucket)
-
-    ask_status = _trigger_render_deploy(
-        _secret_value(secrets, ask_mimir_hook_secret)
-    )
-    api_status = _trigger_render_deploy(
-        _secret_value(secrets, main_api_hook_secret)
-    )
-    return {
-        "history_loaded": history_loaded,
-        "ingestion": ingestion,
-        "publication": publication,
-        "render_deploy_status": {
-            "ask_mimir": ask_status,
-            "main_api": api_status,
-        },
-    }
+        path = output_dir / "dod_contract_announcements.parquet"
+        history_loaded = _download_existing(s3, bucket, path)
+        history_ids = _announcement_ids(path) if history_loaded else set()
+        ingestion = ingest(output_dir, since_days=since_days, max_articles=max_articles,
+                           bucket=bucket, fail_on_fetch_error=True)
+        publication = stage_serving_cache(s3, bucket, path, ingestion, history_ids)
+    return {"history_loaded": history_loaded, "ingestion": ingestion, "publication": publication}
 
 
 def main() -> None:
     from awsglue.utils import getResolvedOptions
 
-    arguments = getResolvedOptions(
-        sys.argv,
-        [
-            "BUCKET",
-            "ASK_MIMIR_HOOK_SECRET",
-            "MAIN_API_HOOK_SECRET",
-            "SINCE_DAYS",
-            "MAX_ARTICLES",
-        ],
-    )
-    result = run(
-        bucket=arguments["BUCKET"],
-        ask_mimir_hook_secret=arguments["ASK_MIMIR_HOOK_SECRET"],
-        main_api_hook_secret=arguments["MAIN_API_HOOK_SECRET"],
-        since_days=int(arguments["SINCE_DAYS"]),
-        max_articles=int(arguments["MAX_ARTICLES"]),
-    )
-    print(json.dumps(result, indent=2))
+    arguments = getResolvedOptions(sys.argv, ["BUCKET", "SINCE_DAYS", "MAX_ARTICLES"])
+    print(json.dumps(run(bucket=arguments["BUCKET"], since_days=int(arguments["SINCE_DAYS"]),
+                         max_articles=int(arguments["MAX_ARTICLES"])), indent=2))
 
 
 if __name__ == "__main__":

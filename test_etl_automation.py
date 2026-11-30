@@ -466,6 +466,11 @@ class EtlAutomationTests(unittest.TestCase):
             staging_cache_prefix("run-123"),
         )
         self.assertEqual(kwargs["env"]["ETL_AUTOMATION_RUN_ID"], "run-123")
+        self.assertEqual(command[command.index("--only") + 1], "serving-data,announcements")
+        self.assertEqual(
+            command[command.index("--announcement-source-manifest-key") + 1],
+            "mimir/releases/run-123/manifest.json",
+        )
 
     def test_operational_refresh_reuses_pinned_foia_release_and_advances_as_of_date(self):
         calls = []

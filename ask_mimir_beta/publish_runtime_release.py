@@ -342,6 +342,48 @@ def remote_serving_manifest_entry(
     return entry
 
 
+def announcement_entry_from_main_candidate(s3: Any, bucket: str, manifest_key: str) -> Dict[str, Any]:
+    """Use Main's exact announcement version, even if a daily poll runs later."""
+    if not manifest_key.startswith("mimir/releases/") or not manifest_key.endswith("/manifest.json"):
+        raise RuntimeError("Announcement source must be an immutable Main candidate manifest")
+    manifest = load_manifest(s3, bucket, manifest_key)
+    run_id = os.getenv("ETL_AUTOMATION_RUN_ID", "").strip()
+    if run_id and manifest.get("etl_run_id") != run_id:
+        raise RuntimeError("Announcement source belongs to a different ETL run")
+    entries = [entry for entry in manifest.get("files", [])
+               if entry.get("local_path") == ANNOUNCEMENT_FILENAME]
+    if len(entries) != 1:
+        raise RuntimeError("Main candidate must pin exactly one announcement input")
+    source = entries[0]
+    version = str(source.get("s3_version_id") or "").strip()
+    size = int(source.get("size") or 0)
+    if not version or version == "null" or not 0 < size <= 64 * 1024 * 1024:
+        raise RuntimeError("Main candidate announcement input is unversioned or oversized")
+    if source.get("s3_key") != f"app_cache/{ANNOUNCEMENT_FILENAME}":
+        raise RuntimeError("Main candidate announcement input uses an unexpected source")
+    response = s3.get_object(Bucket=bucket, Key=source["s3_key"], VersionId=version)
+    body = response["Body"]
+    digest = hashlib.sha256()
+    downloaded = 0
+    try:
+        while chunk := body.read(1024 * 1024):
+            downloaded += len(chunk)
+            if downloaded > size:
+                raise RuntimeError("Announcement object exceeds its pinned size")
+            digest.update(chunk)
+    finally:
+        body.close()
+    sha256 = digest.hexdigest()
+    if downloaded != size or (source.get("sha256") and source["sha256"] != sha256):
+        raise RuntimeError("Announcement object differs from its pinned content")
+    entry = {"local_path": f"data/{ANNOUNCEMENT_FILENAME}", "s3_key": source["s3_key"],
+             "s3_version_id": version, "size": size, "sha256": sha256}
+    etag = str(response.get("ETag") or "").strip('"')
+    if etag:
+        entry["s3_etag"] = etag
+    return entry
+
+
 def verified_serving_manifest_entry(
     s3: Any,
     bucket: str,
@@ -811,10 +853,13 @@ def publish(
     verify_local_inputs: bool = True,
     reuse_prebuilt_capabilities: bool = False,
     serving_source_prefix: str = "app_cache/",
+    announcement_source_manifest_key: str | None = None,
 ) -> Dict[str, Any]:
     session = boto3.Session(profile_name=profile) if profile else boto3.Session()
     s3 = session.client("s3", region_name="us-east-1")
     selected_domains = set(BUILD_DOMAINS if domains is None else domains)
+    if announcement_source_manifest_key and ("announcements" not in selected_domains or promote):
+        raise RuntimeError("Main-pinned announcements require a candidate-only announcements build")
     incremental = domains is not None
     base_manifest = load_manifest(s3, bucket, base_manifest_key) if incremental else None
     if incremental and "serving-data" not in selected_domains and verify_local_inputs:
@@ -895,7 +940,9 @@ def publish(
     if "announcements" in selected_domains:
         local_path = f"data/{ANNOUNCEMENT_FILENAME}"
         source_key = f"app_cache/{ANNOUNCEMENT_FILENAME}"
-        if verify_local_inputs:
+        if announcement_source_manifest_key:
+            entry = announcement_entry_from_main_candidate(s3, bucket, announcement_source_manifest_key)
+        elif verify_local_inputs:
             entry = verified_serving_manifest_entry(
                 s3,
                 bucket,
@@ -1150,6 +1197,10 @@ if __name__ == "__main__":
         help="S3 prefix containing serving-data Parquets for this candidate.",
     )
     parser.add_argument(
+        "--announcement-source-manifest-key",
+        help="Immutable Main candidate whose exact announcement version this candidate must reuse.",
+    )
+    parser.add_argument(
         "--reuse-prebuilt-capabilities",
         action="store_true",
         help=(
@@ -1185,6 +1236,7 @@ if __name__ == "__main__":
             verify_local_inputs=not arguments.skip_local_input_verification,
             reuse_prebuilt_capabilities=arguments.reuse_prebuilt_capabilities,
             serving_source_prefix=arguments.serving_source_prefix,
+            announcement_source_manifest_key=arguments.announcement_source_manifest_key,
         )
     print(
         json.dumps(result, indent=2)

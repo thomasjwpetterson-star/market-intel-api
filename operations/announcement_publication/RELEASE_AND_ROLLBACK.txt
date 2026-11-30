@@ -1,0 +1,101 @@
+Announcement publication fix — prepared 1 December 2026 (Pacific/Fiji)
+
+Policy approved by the user
+Collect official DoD announcements daily. Publish them with the Monday validated
+platform ETL, not through daily API deployments. Existing serving memory,
+concurrency and release-compatibility safeguards must remain unchanged.
+
+What changes
+The daily Glue collector validates the Parquet, retains historical IDs, compares
+against the actual staged app-cache input and uploads only changed bytes. It
+never reads deploy secrets, invokes deploy hooks or writes runtime/current
+release pointers. Legacy Glue hook arguments are accepted but unused, allowing
+the existing job definition and role configuration to remain in place.
+The manual announcement collector uses the same staging/validation path; direct
+legacy activation flags fail before ingestion or writes.
+The weekly Ask candidate now selects announcements and binds them to the exact
+version/size/SHA captured by Main's candidate. A later daily collection cannot
+change that selected version. Other Ask inputs and metric releases are retained.
+Announcements remain enrichment, separate from USAspending obligations.
+
+Preparation and rollout boundary
+No S3 upload, job invocation, image publication, task-definition/scheduler update,
+production pointer change, Render deployment or disk attachment is authorized
+by the preparation task. Approval is required before those activation steps.
+Do not rebuild/replace the current ETL worker from a stale checkout. Incorporate
+these small publisher/orchestrator changes into the ETL runner's current build,
+retaining its repair work and any newer remote-main commits.
+
+Verified baseline at preparation
+Remote main and both live API application revisions:
+1b2a18a805edfce8d579ae6876541e2b2c2a7450.
+Core deploy: dep-dc6bc0sipgvc73cdg6lg.
+Ask deploy: dep-dc6bc0u1egvs73eikbqg.
+Existing Glue script:
+s3://a-and-d-intel-lake-newaccount/glue-scripts/glue_dod_contract_announcements_daily.py
+VersionId: mnrwp6UJMPsNGz.Q6gIJ_92NkXU6iOMI
+SHA256: cfd2af17c00d7392d022deb8ef5053192804dcba81efd093bf06accacc05215d
+Existing Glue dependency zip remains unchanged:
+VersionId: EIEXp20SPMLCwg561P_TNcVPDBTslWr6
+SHA256: 36d0d961b728702d6e382ee7ff24467d754c32fc7e2281ca827b40db950714ed
+Observed normal ETL task definition: mimir-etl-refresh:27.
+Observed immutable ETL image:
+868631722720.dkr.ecr.us-east-1.amazonaws.com/mimir-etl-refresh@sha256:2b126f974ec9369db6f5ee344f93cbc0954ceb60985b6ee3b9839257e521721f
+These are observations, not permission to restore over newer work. Refresh all
+source/deployment/image checks before activation or rollback.
+
+Approval-stage deployment order
+1. Re-read remote main, current live API deployments, Glue source versions and
+   the normal ETL task/image. Reconcile newer commits and the ETL runner's work.
+   Keep the previous script and image available; stop if provenance is unclear.
+2. Integrate the source fix into the existing ETL build and run the offline
+   checks against that exact build. The current live state machine invokes
+   etl_automation.orchestrator --stage publish-ask; changing only the Glue script
+   does not fix the separate weekly Ask omission.
+3. After approval, publish the tested collector script to its existing S3 key
+   and activate the tested ETL image through the normal release procedure. The
+   Glue dependency zip, worker count, memory, schedule and IAM settings do not
+   need changing. Ensure no old Glue execution is running during the script swap.
+4. If merging source changes, use a reviewed [skip render] commit/merge message
+   for this operational-only patch; do not cause an unrelated API deployment.
+   Verify actual Render deployment history rather than assuming the skip worked.
+5. Verify a successful daily poll reports no service deployments or runtime
+   pointer writes. At the next successful Monday release, compare Main and Ask
+   announcement key/version/SHA, validate release/private mapping compatibility,
+   and smoke-test a newly added announcement through the live site workflow.
+   If ETL validation fails, retain the prior serving release; never force promotion.
+6. Add the 30GB Core disk only after the unwanted deployment path is corrected
+   and the separately approved storage change is ready. Real code deployments,
+   restarts and maintenance can still interrupt service with an attached disk.
+
+Rollback ready (do not execute during preparation)
+The captured script and dependency zip are in the local evidence package's
+rollback directory, with version IDs and SHA256 values recorded above. The old
+script also completed the same offline full-merge harness, so its recoverability
+was exercised without calling real hooks or AWS writes.
+Before restoring, verify the current script is the approved candidate, not a
+newer change from another chat. Restore the prior version with an S3 versioned
+copy (or upload the verified saved script), then re-read it and verify its SHA.
+Example, after approval and workspace/account verification:
+aws s3api copy-object --region us-east-1 --bucket a-and-d-intel-lake-newaccount \
+  --key glue-scripts/glue_dod_contract_announcements_daily.py \
+  --copy-source 'a-and-d-intel-lake-newaccount/glue-scripts/glue_dod_contract_announcements_daily.py?versionId=mnrwp6UJMPsNGz.Q6gIJ_92NkXU6iOMI' \
+  --metadata-directive COPY
+The library does not require rollback because this patch does not change it.
+For the ETL publisher unit, restore the immediately previous verified task/image
+through the ETL runner's existing rollback procedure. Do not revert unrelated
+repairs, replay ETL runs or change the production data pointer just to undo this
+collector change. Previously published S3 dataset versions remain available.
+Restoring the old collector restores its unwanted daily hooks; postpone disk
+attachment until that regression is corrected. An existing healthy serving
+release remains usable if the new collector or a future candidate fails.
+
+Validation scope
+Use the recorded offline evidence and test environment. pandas 2.2.2 and PyArrow
+16.1.0 match the live Glue job's configured packages; DuckDB 2.0.1 matches the
+observed serving version. No dependencies in the production requirements change.
+The bounded snapshot rehearsal uses the original 7,685-record pinned file and
+the newer 7,721-record file. It exercises the real pandas history merge, the
+actual API announcement route, and exact Main/Ask version pinning. Socket
+connections are blocked. Other large datasets use retained references/fixtures;
+this is not a full multi-gigabyte ETL, cloud load test or live publication check.

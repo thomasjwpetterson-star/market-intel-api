@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: AWS-native daily DoD contract-announcement ingestion and publication.
+Description: Daily DoD announcement collection for validated platform ETL releases.
 
 Parameters:
   DataBucket:
@@ -40,7 +40,7 @@ Resources:
     Type: AWS::Glue::Job
     Properties:
       Name: dod_contract_announcements_daily
-      Description: Fetch, normalize, publish, and activate official DoD contract announcements.
+      Description: Fetch, validate, and stage official DoD announcements; serving activation belongs to the platform release.
       Role: !Ref GlueExecutionRoleArn
       GlueVersion: "5.0"
       WorkerType: G.1X
@@ -61,6 +61,8 @@ Resources:
         "--additional-python-modules": pandas==2.2.2,pyarrow==16.1.0
         "--extra-py-files": !Sub s3://${DataBucket}/glue-libs/dod_contract_announcements_pipeline.zip
         "--BUCKET": !Ref DataBucket
+        # Retained for stack compatibility; the collector no longer reads hook
+        # secrets or deploys either API. Removing IAM grants is separate work.
         "--ASK_MIMIR_HOOK_SECRET": !Ref AskMimirDeployHookSecretName
         "--MAIN_API_HOOK_SECRET": !Ref MainApiDeployHookSecretName
         "--SINCE_DAYS": "7"

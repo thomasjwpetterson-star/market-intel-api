@@ -232,10 +232,12 @@ def publish_ask_candidate(
             "--bucket",
             bucket,
             "--only",
-            "serving-data",
+            "serving-data,announcements",
             "--skip-local-input-verification",
             "--serving-source-prefix",
             staging_cache_prefix(run_id),
+            "--announcement-source-manifest-key",
+            f"mimir/releases/{run_id}/manifest.json",
         ],
         cwd=ROOT / "ask_mimir_beta",
         env={

@@ -1,4 +1,4 @@
-"""Refresh DoD announcements and activate the small serving artifact."""
+"""Collect DoD announcements for the next validated platform release."""
 
 from __future__ import annotations
 
@@ -10,32 +10,21 @@ from pathlib import Path
 from typing import Any, Dict
 
 import boto3
-from botocore.exceptions import ClientError
 
 from bootstrap_data import DEFAULT_BUCKET
 from ingest_dod_contract_announcements import ingest
-from publish_runtime_release import publish, trigger_render_deploy
-
-
-SILVER_KEY = (
-    "silver/dod/ref_contract_announcements/dod_contract_announcements.parquet"
+from glue_dod_contract_announcements_daily import (
+    _announcement_ids,
+    _download_existing,
+    stage_serving_cache,
 )
+
+
 APP_CACHE_KEY = "app_cache/dod_contract_announcements.parquet"
 
 
 def _session(profile: str | None) -> boto3.Session:
     return boto3.Session(profile_name=profile) if profile else boto3.Session()
-
-
-def _download_existing(s3: Any, bucket: str, destination: Path) -> bool:
-    try:
-        s3.download_file(bucket, SILVER_KEY, str(destination))
-        return True
-    except ClientError as exc:
-        code = str((exc.response.get("Error") or {}).get("Code") or "")
-        if code in {"404", "NoSuchKey", "NotFound"}:
-            return False
-        raise
 
 
 def refresh(
@@ -50,11 +39,14 @@ def refresh(
     ask_mimir_deploy_hook_url: str | None = None,
     main_api_deploy_hook_url: str | None = None,
 ) -> Dict[str, Any]:
+    if promote or ask_mimir_deploy_hook_url or main_api_deploy_hook_url:
+        raise RuntimeError("Direct announcement activation is disabled; use the validated platform ETL release")
     output_dir.mkdir(parents=True, exist_ok=True)
     parquet_path = output_dir / "dod_contract_announcements.parquet"
     session = _session(profile)
     s3 = session.client("s3", region_name=os.getenv("AWS_REGION", "us-east-1"))
     history_loaded = _download_existing(s3, bucket, parquet_path)
+    history_ids = _announcement_ids(parquet_path) if history_loaded else set()
 
     ingestion = ingest(
         output_dir,
@@ -67,26 +59,14 @@ def refresh(
     if not parquet_path.exists() or not ingestion.get("total_entries"):
         raise RuntimeError("DoD announcement refresh produced no serving records")
 
-    s3.upload_file(str(parquet_path), bucket, APP_CACHE_KEY)
-    publication = publish(
-        bucket,
-        profile,
-        deploy_hook_url=ask_mimir_deploy_hook_url,
-        domains={"announcements"},
-        promote=promote,
-        verify_local_inputs=False,
-    )
-
-    main_api_deploy_status = None
-    if promote and main_api_deploy_hook_url:
-        main_api_deploy_status = trigger_render_deploy(main_api_deploy_hook_url)
+    publication = stage_serving_cache(s3, bucket, parquet_path, ingestion, history_ids)
 
     return {
         "history_loaded": history_loaded,
         "ingestion": ingestion,
         "app_cache_key": APP_CACHE_KEY,
         "publication": publication,
-        "main_api_deploy_status": main_api_deploy_status,
+        "main_api_deploy_status": None,
     }
 
 
@@ -97,7 +77,7 @@ def main() -> None:
     parser.add_argument("--profile")
     parser.add_argument("--since-days", type=int, default=7)
     parser.add_argument("--max-articles", type=int, default=20)
-    parser.add_argument("--promote", action="store_true")
+    parser.add_argument("--promote", action="store_true", help="Deprecated; direct activation is rejected.")
     parser.add_argument("--allow-partial", action="store_true")
     args = parser.parse_args()
 
@@ -108,10 +88,6 @@ def main() -> None:
         "max_articles": args.max_articles,
         "promote": args.promote,
         "allow_partial": args.allow_partial,
-        "ask_mimir_deploy_hook_url": os.getenv(
-            "ASK_MIMIR_RENDER_DEPLOY_HOOK_URL"
-        ),
-        "main_api_deploy_hook_url": os.getenv("MIMIR_API_RENDER_DEPLOY_HOOK_URL"),
     }
     if args.output_dir:
         result = refresh(args.output_dir.resolve(), **common)
