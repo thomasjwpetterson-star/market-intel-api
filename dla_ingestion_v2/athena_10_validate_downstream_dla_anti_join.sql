@@ -19,7 +19,11 @@ current_rows AS (
     WHERE NOT EXISTS (
         SELECT 1
         FROM usa_dla_contracts u
-        WHERE u.contract_id = UPPER(TRIM(CAST(h.contract_number AS VARCHAR)))
+        WHERE u.contract_id = CASE
+          WHEN REGEXP_LIKE(UPPER(TRIM(CAST(h.contract_number AS VARCHAR))),
+            '^[A-Z0-9]{6}[0-9]{2}[A-Z][A-Z0-9]{4}P[A-Z0-9]{5}$')
+          THEN SUBSTR(UPPER(TRIM(CAST(h.contract_number AS VARCHAR))),1,13)
+          ELSE UPPER(TRIM(CAST(h.contract_number AS VARCHAR))) END
     )
     GROUP BY 1
 ),
@@ -35,7 +39,11 @@ candidate_rows AS (
     WHERE NOT EXISTS (
         SELECT 1
         FROM usa_dla_contracts u
-        WHERE u.contract_id = UPPER(TRIM(CAST(h.contract_number AS VARCHAR)))
+        WHERE u.contract_id = CASE
+          WHEN REGEXP_LIKE(UPPER(TRIM(CAST(h.contract_number AS VARCHAR))),
+            '^[A-Z0-9]{6}[0-9]{2}[A-Z][A-Z0-9]{4}P[A-Z0-9]{5}$')
+          THEN SUBSTR(UPPER(TRIM(CAST(h.contract_number AS VARCHAR))),1,13)
+          ELSE UPPER(TRIM(CAST(h.contract_number AS VARCHAR))) END
     )
     GROUP BY 1
 )
