@@ -307,8 +307,14 @@ def build_parts_projection(conn):
 
 
 def build_dashboard_projection(conn, reference, source_release, preparation_threads=None,
-                               initial_build=False):
+                               initial_build=False, preparation_preserve_order=None):
     started = time.monotonic()
+    if preparation_preserve_order is not None and not isinstance(preparation_preserve_order, bool):
+        raise ValueError("Preparation order must be a boolean or None.")
+    if preparation_preserve_order is not None and not initial_build:
+        raise ValueError("Preparation order may change only before initial readiness.")
+    runtime_order = (conn.execute("SELECT current_setting('preserve_insertion_order')").fetchone()[0]
+                     if preparation_preserve_order is not None else None)
     runtime_threads = int(conn.execute("SELECT current_setting('threads')").fetchone()[0])
     # This replacement instance receives traffic only after readiness. Use the
     # existing two CPUs for preparation, then restore the serving query limit.
@@ -329,6 +335,11 @@ def build_dashboard_projection(conn, reference, source_release, preparation_thre
         conn.execute('BEGIN TRANSACTION')
         transaction_started = True
     try:
+        if preparation_preserve_order is not None:
+            # These rows have persisted identities, not DuckDB virtual rowids.
+            # Let CTAS sinks consume batches without retaining insertion-order
+            # buffers on a cold instance. Explicit SQL ordering still applies.
+            conn.execute('SET preserve_insertion_order=' + str(preparation_preserve_order).lower())
         conn.execute('BEGIN TRANSACTION')
         transaction_started = True
         build_action_projection(conn, reference)
@@ -348,6 +359,8 @@ def build_dashboard_projection(conn, reference, source_release, preparation_thre
             conn.execute('ROLLBACK')
         raise
     finally:
+        if runtime_order is not None:
+            conn.execute('SET preserve_insertion_order=' + str(runtime_order).lower())
         conn.execute('SET threads='+str(runtime_threads))
         logging.getLogger('mimir-api').info('DASHBOARD SERVING threads_restored=%s',runtime_threads)
     verify_explorer_projection(conn)

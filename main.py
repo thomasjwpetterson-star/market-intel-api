@@ -4192,7 +4192,10 @@ def reload_all_data():
         with DUCK_INIT_LOCK:
             projection = build_dashboard_projection(conn, dashboard_reference, source_release,
                 preparation_threads=2 if not GLOBAL_CACHE.get('last_loaded') else None,
-                initial_build=not GLOBAL_CACHE.get('last_loaded'))
+                initial_build=not GLOBAL_CACHE.get('last_loaded'),
+                # Experimental; preserve current behaviour unless explicitly selected in a rehearsal.
+                preparation_preserve_order=(False if not GLOBAL_CACHE.get('last_loaded')
+                    and os.getenv('MIMIR_DASHBOARD_PREPARE_PRESERVE_ORDER', '1') == '0' else None))
         new_global_cache['dashboard_projection_ready'] = True
         new_global_cache['dashboard_projection'] = projection
         logger.info('DASHBOARD PROJECTION READY %s', json.dumps(projection, sort_keys=True))

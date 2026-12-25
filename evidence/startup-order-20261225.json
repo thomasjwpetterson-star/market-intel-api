@@ -1,0 +1,243 @@
+{
+  "status": "PASS",
+  "rowsPerNativeRelation": 300000,
+  "tableAndQueryParity": true,
+  "guardIncidents": 0,
+  "oomKills": 0,
+  "results": [
+    {
+      "mode": "baseline",
+      "rowsPerNativeRelation": 300000,
+      "buildSeconds": 2.2424644579999997,
+      "metadata": {
+        "source_release": "synthetic-pinned-source-A",
+        "mapping_release": null,
+        "rows": {
+          "dashboard_actions": 3093,
+          "dashboard_network": 0,
+          "dashboard_bom": 1,
+          "dashboard_item_financial": 3
+        },
+        "build_seconds": 2.242
+      },
+      "tableParity": {
+        "dashboard_explorer_actions": [
+          300000,
+          1017796590892241692
+        ],
+        "dashboard_explorer_awards": [
+          300000,
+          3997849876696181847
+        ],
+        "dashboard_explorer_rank": [
+          300000,
+          13250922765948945885
+        ],
+        "dashboard_actions": [
+          3093,
+          6136998097136620263
+        ],
+        "dashboard_network": [
+          0,
+          null
+        ],
+        "dashboard_item_financial": [
+          3,
+          10306202449849189859
+        ]
+      },
+      "querySeconds": [
+        0.02144950000000012,
+        0.020672541999999794,
+        0.018546166999999336,
+        0.019429584000000055,
+        0.017747041000000685,
+        0.021221041999999635,
+        0.01839429199999998,
+        0.019006957999999408
+      ],
+      "dbBytes": 117977088,
+      "memoryLimit": "256MB",
+      "threadsAfter": 1,
+      "orderAfter": true,
+      "scope": "Synthetic local data, not a full production-source rehearsal",
+      "peakRssBytes": 388874240
+    },
+    {
+      "mode": "candidate",
+      "rowsPerNativeRelation": 300000,
+      "buildSeconds": 2.3541134999999995,
+      "metadata": {
+        "source_release": "synthetic-pinned-source-A",
+        "mapping_release": null,
+        "rows": {
+          "dashboard_actions": 3093,
+          "dashboard_network": 0,
+          "dashboard_bom": 1,
+          "dashboard_item_financial": 3
+        },
+        "build_seconds": 2.354
+      },
+      "tableParity": {
+        "dashboard_explorer_actions": [
+          300000,
+          1017796590892241692
+        ],
+        "dashboard_explorer_awards": [
+          300000,
+          3997849876696181847
+        ],
+        "dashboard_explorer_rank": [
+          300000,
+          13250922765948945885
+        ],
+        "dashboard_actions": [
+          3093,
+          6136998097136620263
+        ],
+        "dashboard_network": [
+          0,
+          null
+        ],
+        "dashboard_item_financial": [
+          3,
+          10306202449849189859
+        ]
+      },
+      "querySeconds": [
+        0.01938716699999965,
+        0.020779667000000224,
+        0.0211284169999999,
+        0.022255833000000003,
+        0.021108708999999948,
+        0.022108166999999845,
+        0.020877290999999687,
+        0.021666834000000357
+      ],
+      "dbBytes": 116928512,
+      "memoryLimit": "256MB",
+      "threadsAfter": 1,
+      "orderAfter": true,
+      "scope": "Synthetic local data, not a full production-source rehearsal",
+      "peakRssBytes": 418004992
+    },
+    {
+      "mode": "candidate",
+      "rowsPerNativeRelation": 300000,
+      "buildSeconds": 2.20888675,
+      "metadata": {
+        "source_release": "synthetic-pinned-source-A",
+        "mapping_release": null,
+        "rows": {
+          "dashboard_actions": 3093,
+          "dashboard_network": 0,
+          "dashboard_bom": 1,
+          "dashboard_item_financial": 3
+        },
+        "build_seconds": 2.209
+      },
+      "tableParity": {
+        "dashboard_explorer_actions": [
+          300000,
+          1017796590892241692
+        ],
+        "dashboard_explorer_awards": [
+          300000,
+          3997849876696181847
+        ],
+        "dashboard_explorer_rank": [
+          300000,
+          13250922765948945885
+        ],
+        "dashboard_actions": [
+          3093,
+          6136998097136620263
+        ],
+        "dashboard_network": [
+          0,
+          null
+        ],
+        "dashboard_item_financial": [
+          3,
+          10306202449849189859
+        ]
+      },
+      "querySeconds": [
+        0.021313832999999782,
+        0.021440584000000484,
+        0.018841291000000204,
+        0.019665417000000573,
+        0.01836708299999934,
+        0.020341457999999868,
+        0.018945666999999666,
+        0.01949433299999992
+      ],
+      "dbBytes": 117714944,
+      "memoryLimit": "256MB",
+      "threadsAfter": 1,
+      "orderAfter": true,
+      "scope": "Synthetic local data, not a full production-source rehearsal",
+      "peakRssBytes": 416907264
+    },
+    {
+      "mode": "baseline",
+      "rowsPerNativeRelation": 300000,
+      "buildSeconds": 2.2909800000000002,
+      "metadata": {
+        "source_release": "synthetic-pinned-source-A",
+        "mapping_release": null,
+        "rows": {
+          "dashboard_actions": 3093,
+          "dashboard_network": 0,
+          "dashboard_bom": 1,
+          "dashboard_item_financial": 3
+        },
+        "build_seconds": 2.291
+      },
+      "tableParity": {
+        "dashboard_explorer_actions": [
+          300000,
+          1017796590892241692
+        ],
+        "dashboard_explorer_awards": [
+          300000,
+          3997849876696181847
+        ],
+        "dashboard_explorer_rank": [
+          300000,
+          13250922765948945885
+        ],
+        "dashboard_actions": [
+          3093,
+          6136998097136620263
+        ],
+        "dashboard_network": [
+          0,
+          null
+        ],
+        "dashboard_item_financial": [
+          3,
+          10306202449849189859
+        ]
+      },
+      "querySeconds": [
+        0.019453874999999954,
+        0.02179608299999991,
+        0.01949466599999994,
+        0.02110679200000032,
+        0.018595291999999652,
+        0.02039074999999979,
+        0.020819624999999675,
+        0.03362095900000028
+      ],
+      "dbBytes": 117452800,
+      "memoryLimit": "256MB",
+      "threadsAfter": 1,
+      "orderAfter": true,
+      "scope": "Synthetic local data, not a full production-source rehearsal",
+      "peakRssBytes": 367181824
+    }
+  ],
+  "productionSourceRehearsal": false,
+  "decision": "HOLD: no demonstrated speed improvement; higher fixture RSS; not a full-source rehearsal"
+}
